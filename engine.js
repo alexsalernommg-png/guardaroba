@@ -35,7 +35,7 @@ const Engine = (() => {
   };
   const GROUPS = ['Sopra', 'Strati', 'Sotto', 'Scarpe', 'Fuori', 'Sport', 'Lavoro', 'Accessori'];
   const OCC = {
-    studio:   { l: 'Ambulatorio', top: ['camicia', 'polo', 'dolcevita'], mid: ['maglia', 'cardigan', 'giacca'], bottom: ['chino', 'pantaloni', 'jeans'], shoes: ['stringate', 'mocassini', 'stivaletti', 'sneakers'], outer: ['cappotto', 'trench', 'giubbotto'], f: 3.5 },
+    studio:   { l: 'Ambulatorio', top: ['camicia', 'polo'], mid: ['maglia', 'cardigan', 'giacca'], bottom: ['chino', 'pantaloni'], shoes: ['stringate', 'mocassini', 'stivaletti', 'sneakers'], outer: ['cappotto', 'trench', 'giubbotto'], f: 3.5 },
     casual:   { l: 'Casual', top: ['tshirt', 'polo', 'camicia', 'dolcevita'], mid: ['maglia', 'felpa', 'cardigan', 'giacca'], bottom: ['jeans', 'chino', 'short'], shoes: ['sneakers', 'stivaletti', 'mocassini'], outer: ['giubbotto', 'trench', 'cappotto'], f: 2.5 },
     formale:  { l: 'Formale', top: ['camicia'], mid: ['giacca'], bottom: ['pantaloni'], shoes: ['stringate', 'mocassini'], outer: ['cappotto', 'trench'], f: 4.7, needMid: true },
     sportivo: { l: 'Sportivo', top: ['tshirtsport'], mid: ['felpa'], bottom: ['tuta', 'shortsport'], shoes: ['running'], outer: ['antivento'], f: 1 }
@@ -133,15 +133,49 @@ const Engine = (() => {
     if (temp === 'caldo') { top = top.filter(i => warm(i) < 2); bottom = bottom.filter(i => i.peso !== 'pesante'); if (!O.needMid) mid = []; }
     else bottom = bottom.filter(i => !(['short'].includes(i.cat) && temp !== 'mite') && !(i.cat === 'shortsport' && temp === 'freddo'));
     if (temp === 'mite') top = top.filter(i => i.cat !== 'dolcevita');
-    if (temp === 'freddo') top = top.filter(i => !['polo'].includes(i.cat));
+    if (temp === 'freddo' && !mid.length && occ!=='studio') top = top.filter(i => !['polo'].includes(i.cat));
     if (temp !== 'caldo') bottom = bottom.filter(i => !(i.cat === 'chino' && i.peso === 'leggero' && temp === 'freddo'));
-    const mids = O.needMid ? mid : temp === 'mite' ? [null, ...mid.filter(i => warm(i) < 3)] : temp === 'caldo' ? [null] : mid.length ? (occ === 'sportivo' ? [null, ...mid] : mid) : [null];
+    const mids = O.needMid ? mid : temp === 'mite' ? [null, ...mid.filter(i => warm(i) < 3)] : temp === 'caldo' ? [null] : mid.length ? (['sportivo','studio'].includes(occ) ? [null, ...mid] : mid) : [null];
     // Nessuna scarpa in armadio: propone comunque il look con una scarpa consigliata, segnalata come tale
     if (!items.some(i => O.shoes.includes(i.cat))) shoes = SHOES_TIP[occ] ? [SHOES_TIP[occ]] : [];
     return { top, mids, bottom, shoes };
   }
-  function looks(items, { occ, temp, today, blocked = [], n = 12, must = null }) {
-    const k = candidates(items, occ, temp), out = [], no = new Set(blocked);
+  // La settimana segue la data locale del telefono, anche a cavallo di Capodanno.
+  function monday(day) {
+    const d=new Date(day+'T12:00:00Z');
+    d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);
+    return d.toISOString().slice(0,10);
+  }
+  const combo=x=>sig([x.top.id,x.bottom.id]);
+  const tone=i=>{const c=lch(i.hex);return c.fam==='accento'?'h'+Math.round(c.h/30)%12:c.fam;};
+  const palette=x=>tone(x.top)+'/'+tone(x.bottom);
+  function learn(history,x,occ,day,liked) {
+    return [...history,{day,occ,liked,pair:combo(x),type:x.top.cat,colors:palette(x)}].slice(-300);
+  }
+  function tastes(history,occ,day) {
+    const used=new Set(), pairs=new Map(), types=new Map(), colors=new Map();
+    const add=(m,k,v)=>m.set(k,(m.get(k)||0)+v);
+    const start=monday(day);
+    for(const h of history){
+      if(h.day>=start&&h.day<=day&&(h.liked||h.occ===occ))used.add(h.pair);
+      if(h.occ!==occ)continue;
+      add(pairs,h.pair,h.liked?5:-9);
+      add(types,h.type,h.liked?1:-1);
+      add(colors,h.colors,h.liked?2:-3);
+    }
+    const limit=(v,n)=>Math.max(-n,Math.min(n,v||0));
+    return {used,points:x=>limit(pairs.get(combo(x)),12)+limit(types.get(x.top.cat),4)+limit(colors.get(palette(x)),6)};
+  }
+  function balanced(list){
+    return list.filter(i=>!plain(i)).length<=1 && list.filter(i=>lch(i.hex).fam==='accento').length<=1;
+  }
+  function contrast(a,b){
+    const x=lch(a.hex),y=lch(b.hex),gap=Math.abs(x.L-y.L);
+    const tonal=x.fam===y.fam||[x.fam,y.fam].every(f=>['blu','denim'].includes(f));
+    return suit(a,b)||a.hex.toLowerCase()===b.hex.toLowerCase()||gap>=(tonal ? .10 : .17);
+  }
+  function looks(items, { occ, temp, today, history = [], blocked = [], n = 12, must = null }) {
+    const k = candidates(items, occ, temp), out = [], no = new Set(blocked), taste=tastes(history,occ,today);
     // limite di sicurezza per armadi molto grandi
     const cut = (a, m) => must && a.includes(must) ? [must] : a.length > m ? [...a].sort((x, y) => (daysAgo(y.last, today) - daysAgo(x.last, today))).slice(0, m) : a;
     const T = cut(k.top, 24), M = cut(k.mids, 18), B = cut(k.bottom, 16), S = cut(k.shoes, 10);
@@ -150,8 +184,17 @@ const Engine = (() => {
         const p = { top, mid, bottom, shoes };
         if (must && !Object.values(p).includes(must)) continue;
         if (no.has(sig([top, mid, bottom, shoes].filter(Boolean).map(i => i.id)))) continue;
-        out.push({ ...p, score: scoreLook(p, occ, today) });
+        if(taste.used.has(combo(p))||!balanced(Object.values(p).filter(Boolean)))continue;
+        if(!contrast(top,bottom)||mid&&!contrast(mid,bottom))continue;
+        const preference=taste.points(p);
+        const bonus=occ==='casual'&&top.cat==='tshirt'?4:top.cat==='polo'?3:0;
+        out.push({...p,preference,score:scoreLook(p,occ,today)+preference+bonus});
       } }
+    if(occ==='studio'&&['freddo','fresco'].includes(temp)){
+      if(out.some(x=>x.mid)){
+        for(let i=out.length-1;i>=0;i--)if(!out[i].mid)out.splice(i,1);
+      }else for(const x of out)x.needsLayer=true;
+    }
     out.sort((a, b) => b.score - a.score);
     if (n === Infinity) return out;
     // varietà: ogni proposta deve cambiare qualcosa di importante
@@ -169,6 +212,12 @@ const Engine = (() => {
     if (occ !== 'sportivo' && x.shoes.cat !== 'sneakers' && x.bottom.cat !== 'short') x.belt = best(ok.filter(i => i.cat === 'cintura' && dist(i.hex, x.shoes.hex) < .2), i => -dist(i.hex, x.shoes.hex));
     if (occ === 'formale') x.tie = best(ok.filter(i => i.cat === 'cravatta'), i => pair(i.hex, x.top.hex) + pair(i.hex, x.mid.hex) - (!plain(i) && !plain(x.top) ? 12 : 0));
     if (occ === 'studio') x.med = ok.find(i => i.cat === 'camice') || null;
+    for(const k of ['belt','tie','outer']){
+      const item=x[k];
+      if(!item)continue;
+      if(k==='belt'&&lch(item.hex).fam!==lch(x.shoes.hex).fam ||
+        !balanced([x.top,x.mid,x.bottom,x.shoes,...['belt','tie','outer'].slice(0,['belt','tie','outer'].indexOf(k)+1).map(j=>x[j])].filter(Boolean)))x[k]=null;
+    }
     return x;
   }
   const parts = x => ['outer', 'mid', 'top', 'tie', 'bottom', 'belt', 'shoes', 'med'].map(k => x[k]).filter(Boolean);
@@ -181,7 +230,7 @@ const Engine = (() => {
     if (x.mid && suit(x.mid, x.bottom)) { scheme = 'Abito'; r.push('Giacca e pantaloni dello stesso colore: è un abito solo se anche il tessuto è identico, controllalo alla luce naturale.'); }
     else if (!acc.length) {
       const fam = new Set(L.map(o => o.fam)), ls = [x.mid || x.top, x.bottom].map(i => lch(i.hex).L), gap = Math.abs(ls[0] - ls[1]);
-      if (fam.size <= 2 && [...fam].every(f => ['blu', 'denim', 'bianco'].includes(f))) { scheme = 'Tonale blu'; r.push('Resti nella stessa famiglia di blu e cambi solo la profondità: ordinato senza sforzo.'); }
+      if ([...fam].some(f=>['blu','denim'].includes(f)) && fam.size <= 2 && [...fam].every(f => ['blu', 'denim', 'bianco'].includes(f))) { scheme = 'Tonale blu'; r.push('Resti nella stessa famiglia di blu e cambi solo la profondità: ordinato senza sforzo.'); }
       else if (gap >= .25) { scheme = 'Neutri a contrasto'; r.push(`Chiaro contro scuro: ${nm(x.mid || x.top)} e ${nm(x.bottom)} si staccano bene e la figura resta definita.`); }
       else { scheme = 'Neutri vicini'; r.push('Toni neutri vicini tra loro: look sobrio, in cui la differenza la fanno i tessuti.'); }
     } else if (acc.length === 1) { scheme = 'Neutri con un accento'; r.push(`Un solo colore protagonista, ${nm(acc[0].i)}. Tutto il resto fa da sfondo.`); }
@@ -194,6 +243,8 @@ const Engine = (() => {
     const pat = all.filter(i => !plain(i));
     if (pat.length === 1) r.push(`Una sola fantasia (${pat[0].pattern}), il resto in tinta unita.`);
     if (occ === 'studio' && x.top.cat !== 'dolcevita') r.push(lch(x.top.hex).fam === 'bianco' ? 'Sotto il camice il bianco su bianco è neutro: il colletto rigido fa la differenza.' : 'Il colletto colorato si stacca dal camice bianco e incornicia il viso.');
+    if(x.needsLayer)r.push('Questa è la base per lo studio. Per il fresco manca uno strato caldo coordinato.');
+    if(occ==='studio'&&!x.med)r.push('Indossa il camice sopra. Nessun camice pulito registrato.');
     if (x.belt) r.push('Cintura in tinta con le scarpe.');
     else if (occ !== 'sportivo' && ['stringate', 'mocassini', 'stivaletti'].includes(x.shoes.cat)) r.push(`Se metti la cintura, sceglila nel tono delle scarpe (${nm(x.shoes)}).`);
     return { scheme, why: r.map(s => s[0].toUpperCase() + s.slice(1)).join(' ') };
@@ -263,22 +314,32 @@ const Engine = (() => {
     if (c === 'jeans') return { ...base, iron: 2 };
     return base;
   }
-  const care = i => ({ ...defaultCare(i), ...(i.care || {}) });
+  function care(i) {
+    const o=i.labelCare||{}, c={...defaultCare(i),...i.care,...o};
+    if(Object.keys(o).length){
+      c.src=['wash','bleach','iron','tumble'].every(k=>o[k]!=null)?'etichetta':'stima';
+      if(c.wash==='secco'&&c.dry==='no')c.wash='no';
+    }
+    return c;
+  }
   const LOADS = {
-    med:    { l: 'Camici e divise', prog: 'Cotone', cap: 1, goal: 60, rpm: 1200, det: 'Detersivo in polvere per bianchi, con ossigeno attivo se l\'etichetta lo consente.', tips: ['Carico separato, mai con i vestiti di casa.', 'Evita il programma Eco: può lavare sotto la temperatura indicata.', 'Asciuga del tutto e stira a caldo.'] },
+    med:    { l: 'Camici e divise', prog: 'Cotone', cap: 1, goal: 60, rpm: 1200, det: 'Detersivo in polvere per bianchi, con ossigeno attivo se l\'etichetta lo consente.', tips: ['Carico separato, mai con i vestiti di casa.', 'Evita il programma Eco: può lavare sotto la temperatura indicata.', 'Asciuga del tutto. Segui il protocollo di lavoro.'] },
     bianchi:{ l: 'Bianchi', prog: 'Cotone', cap: 1, goal: 40, rpm: 1000, det: 'Polvere per bianchi.', tips: ['Tratta colletti e polsi prima del lavaggio.', 'Solo bianco pieno: un capo colorato basta a ingrigire tutto.'] },
     chiari: { l: 'Colorati chiari', prog: 'Misti', cap: .6, goal: 30, rpm: 1000, det: 'Liquido per colorati.', tips: ['Abbottona i colletti e sbottona i polsi.'] },
     scuri:  { l: 'Scuri e jeans', prog: 'Misti', cap: .6, goal: 30, rpm: 800, det: 'Liquido per capi scuri.', tips: ['Tutto al rovescio, zip e bottoni chiusi.', 'I capi nuovi scuri stingono: il primo lavaggio falli da soli.'] },
     sport:  { l: 'Sport e tecnici', prog: 'Sintetici o Sport', cap: .4, goal: 30, rpm: 800, det: 'Poco liquido delicato, niente ammorbidente.', tips: ['L\'ammorbidente chiude i pori del tessuto e trattiene gli odori.', 'Lavali presto: il sudore fermo nella cesta lascia odore.'] },
-    lana:   { l: 'Lana e delicati', prog: 'Lana / a mano', cap: .25, goal: 30, rpm: 600, det: 'Detersivo per lana, senza enzimi.', tips: ['Usa i sacchetti a rete.', 'Asciuga in piano, lontano dal calorifero: appesi si allungano.'] },
+    lana:   { l: 'Lana e delicati', prog: 'Lana / a mano', cap: .25, goal: 30, rpm: 600, det: 'Detersivo per lana, senza enzimi.', tips: ['Usa i sacchetti a rete.', 'Per la lana preferisci il piano, salvo diverse indicazioni in etichetta.'] },
     secco:  { l: 'Da portare in tintoria', out: true, tips: ['Una spazzolata e una notte all\'aria spesso bastano e allungano la vita del capo.'] },
-    no:     { l: 'Da pulire a mano, non in lavatrice', out: true, tips: ['Panno umido e prodotto adatto al materiale.'] }
+    verifica:{l:'Camici e divise da verificare',out:true,tips:['Controlla la vaschetta sull’etichetta prima di scegliere la temperatura.']},
+    mano: {l:'Lavaggio a mano',out:true,tips:['Niente lavatrice. Non torcere il tessuto.']},
+    no: { l:'Non lavare in acqua',out:true,tips:['Verifica i simboli di pulizia professionale prima di procedere.'] }
   };
   function groupOf(i) {
     const k = care(i), L = lch(i.hex);
     if (k.wash === 'secco') return 'secco'; if (k.wash === 'no') return 'no';
-    if (k.wash === 'mano' || has(i, DELICATE)) return 'lana';
-    if (C[i.cat] && C[i.cat].slot === 'med') return 'med';
+    if(k.wash==='mano')return 'mano';
+    if (C[i.cat] && C[i.cat].slot === 'med') return i.labelCare?.wash||i.care?.src==='etichetta'?'med':'verifica';
+    if(has(i,DELICATE)&&!(i.materialEstimate&&i.labelCare?.wash))return 'lana';
     if ((C[i.cat] && C[i.cat].g === 'Sport') || i.cat === 'giubbotto' || i.cat === 'trench') return 'sport';
     if (i.cat === 'jeans') return 'scuri';
     if (L.fam === 'bianco' && plain(i)) return 'bianchi';
@@ -291,30 +352,38 @@ const Engine = (() => {
     const news = [];
     // un capo nuovo che può stingere si lava da solo
     for (const g of ['chiari', 'scuri']) if (by[g]) { news.push(...by[g].filter(bleeds)); by[g] = by[g].filter(i => !bleeds(i)); if (!by[g].length) delete by[g]; }
-    let merged = false;
-    if (by.chiari && by.scuri && weight(by.chiari) + weight(by.scuri) <= kg * .6 && Math.min(weight(by.chiari), weight(by.scuri)) < kg * .3) { by.scuri = [...by.scuri, ...by.chiari]; delete by.chiari; merged = true; }
     const res = [];
     const push = (g, items, extra = {}) => {
       const D = LOADS[g], cs = items.map(care);
-      if (D.out) return res.push({ g, items, title: D.l, out: true, tips: D.tips, fill: 0 });
-      const temps = cs.map(c => c.wash === 'mano' ? 30 : +c.wash || 30), t = Math.min(D.goal, ...temps), max = kg * D.cap, w = weight(items), hand = g === 'lana' && cs.some(c => c.wash === 'mano');
-      const tips = [...(extra.tips || []), ...D.tips];
-      if (g === 'med' && t < 60) tips.unshift(`Un'etichetta limita il carico a ${t}°. Se puoi, separa quel capo e lava il resto a 60°.`);
-      if (hand) tips.unshift('L\'etichetta o la stima dice "a mano": usa il programma Lana solo se la lavatrice ha anche il ciclo a mano.');
-      const noT = items.filter(i => care(i).tumble === 'no'), gentle = Math.max(...cs.map(c => c.gentle || 0));
+      const tips=[...(extra.tips||[]),...D.tips];
+      const guess=cs.filter(c=>c.src==='stima').length;
+      items.forEach((i,j)=>{
+        const c=cs[j], n=c.natural?.split('-')[0];
+        if(n)tips.push(i.name+' · '+({line:'Appeso',drip:'Appeso gocciolante',flat:'In piano',wet:'In piano gocciolante'})[n]+(c.natural.endsWith('-s')?' all’ombra':''));
+        if(c.dry||c.wet)tips.push(i.name+' · '+[['Secco',c.dry],['Trattamento professionale ad acqua',c.wet]].filter(a=>a[1]).map(([l,v])=>l+' '+(v==='no'?'vietato':v[0]+(v[1]==='2'?' molto delicato':v[1]?' delicato':''))).join(' · '));
+        if(D.out&&cat(i).slot==='med')tips.push('Tieni separato il capo sanitario e verifica il protocollo di lavoro.');
+      });
+      if(D.out)return res.push({g,items,title:D.l,out:true,tips,fill:0,guess});
+      const t=Math.min(D.goal,...cs.map(c=>+c.wash||30)), max=kg*D.cap,w=weight(items);
+      if(g==='med'&&t<60)tips.unshift('Limite di '+t+'°. Verifica il protocollo sanitario prima del lavaggio.');
+      if(cs.some(c=>c.tumble==='no'))tips.push('Non usare l’asciugatrice per '+items.filter(i=>care(i).tumble==='no').map(i=>i.name).join(', ')+'.');
+      if(cs.some(c=>c.bleach==='no'))tips.push('Usa un detersivo senza sbiancanti. Niente candeggio.');
+      else if(cs.some(c=>c.bleach==='ossigeno'))tips.push('Solo candeggio all’ossigeno, niente cloro.');
+      if(cs.some(c=>c.gentle===2))tips.push('Usa un ciclo molto delicato.');
+      const noT = items.filter(i => care(i).tumble === 'no'||care(i).natural), gentle = Math.max(...cs.map(c => c.gentle || 0));
       const iron = items.filter(i => care(i).iron > 0).length;
-      res.push({ g, items, title: extra.title || D.l, prog: D.prog + (gentle && !['lana', 'sport'].includes(g) ? ' delicato' : ''), temp: t, rpm: gentle > 1 ? Math.min(600, D.rpm) : gentle ? Math.min(800, D.rpm) : D.rpm, det: extra.det || D.det, tips,
-        dry: !dryer ? (g === 'lana' ? 'In piano' : 'Stendi, scuri al rovescio') : noT.length === items.length ? 'Niente asciugatrice' : noT.length ? `Asciugatrice, tranne: ${noT.map(i => i.name).join(', ')}` : 'Asciugatrice a bassa temperatura',
-        iron, w, max, fill: Math.min(1, w / max), guess: cs.filter(c => c.src === 'stima').length });
+      res.push({ g, items, title: extra.title || D.l, prog: D.prog + (gentle && !['lana', 'sport'].includes(g) ? ' delicato' : ''), temp: t, rpm: gentle > 1 ? Math.min(600, D.rpm) : gentle ? Math.min(800, D.rpm) : D.rpm, det: cs.some(c=>c.bleach==='no')&&['med','bianchi'].includes(g)?'Detersivo senza sbiancanti.':D.det, tips,
+        dry: cs.some(c=>c.natural)?'Segui le indicazioni per capo. Stendi gli altri.' : !dryer ? (g === 'lana' ? 'In piano' : 'Stendi, scuri al rovescio') : noT.length === items.length ? 'Niente asciugatrice' : noT.length ? `Asciugatrice, tranne: ${noT.map(i => i.name).join(', ')}` : 'Asciugatrice a bassa temperatura',
+        iron, w, max, fill: Math.min(1, w / max), guess });
     };
-    for (const g of ['med', 'bianchi', 'chiari', 'scuri', 'sport', 'lana', 'secco', 'no']) if (by[g] && by[g].length) {
+    for (const g of ['med', 'bianchi', 'chiari', 'scuri', 'sport', 'lana', 'verifica', 'mano', 'secco', 'no']) if (by[g] && by[g].length) {
       const cap = LOADS[g].out ? Infinity : kg * LOADS[g].cap, bins = [];
-      for (const i of by[g].sort((a, b) => cat(b).kg - cat(a).kg)) { const b = bins.find(b => weight(b) + cat(i).kg <= cap); b ? b.push(i) : bins.push([i]); }
-      for (const b of bins) push(g, b, merged && g === 'scuri' ? { title: 'Scuri e colorati insieme', det: 'Liquido per colorati.', tips: ['Due mezzi carichi uniti in uno: aggiungi un foglio acchiappacolore.'] } : {});
+      for (const i of by[g].sort((a, b) => cat(b).kg - cat(a).kg)) { const b = bins.find(b => (g!=='med'||Math.min(60,+care(b[0]).wash)===Math.min(60,+care(i).wash)) && weight(b) + cat(i).kg <= cap); b ? b.push(i) : bins.push([i]); }
+      for (const b of bins) push(g, b);
     }
     for (const i of news) push(lch(i.hex).L > .62 ? 'chiari' : 'scuri', [i], { title: 'Primo lavaggio: ' + i.name, tips: ['Capo nuovo che può stingere: questa volta da solo.'] });
     return res.sort((a, b) => !!a.out - !!b.out || b.fill - a.fill);
   }
-  return { C, GROUPS, OCC, TEMP, CAP, LOADS, lch, pair, dist, looks, parts, core, explain, missing, gaps, care, defaultCare, plan, groupOf, cat, sig };
+  return { learn, monday, combo, C, GROUPS, OCC, TEMP, CAP, LOADS, lch, pair, dist, looks, parts, core, explain, missing, gaps, care, defaultCare, plan, groupOf, cat, sig };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

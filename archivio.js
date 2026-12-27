@@ -8,6 +8,12 @@
   const fire = () => subs.forEach(f => f()), meta = { fromCache: false }, snap = p => ({ id: p.split('/').pop(), exists: p in docs, data: () => docs[p], metadata: meta });
   const ready = (async () => { docs = await all('docs'); for (const [k, b] of Object.entries(await all('foto'))) urls[k] = URL.createObjectURL(b); navigator.storage?.persist?.(); })();
   const db = {
+    async record(entries) {
+      // Un’unica transazione per preferenze e contatori dei capi.
+      await tx('docs','readwrite',o=>{for(const [path,data] of entries)o.put(data,path);});
+      for(const [path,data] of entries)docs[path]=data;
+      fire();
+    },
     doc: p => ({ async set(d) { await tx('docs', 'readwrite', o => o.put(d, p)); docs[p] = d; fire(); }, async delete() { await tx('docs', 'readwrite', o => o.delete(p)); delete docs[p]; fire(); }, onSnapshot(f) { const g = () => f(snap(p)); subs.push(g); g(); } }),
     collection: c => ({ onSnapshot(f) { const g = () => f({ docs: Object.keys(docs).filter(k => k.startsWith(c + '/')).map(snap), metadata: meta }); subs.push(g); g(); } })
   };
